@@ -100,22 +100,119 @@ jobs:
           docker run --rm -v "$PWD:/src" aquasec/trivy:0.58.1 \
             fs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 /src
 
-  # ---------- Build ----------
-  build:
-    name: Build de l'image
-    needs: [lint-test, secrets, sast, sca]
+  # ---------- Securite : Dockerfile et IaC ----------
+  iac:
+    name: Dockerfile et IaC (Hadolint, Checkov)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - name: Construire l'image Docker
-        run: docker build -t devsecops-pfa:${{ github.sha }} .
+      - name: Hadolint (bonnes pratiques Dockerfile)
+        run: docker run --rm -i hadolint/hadolint:v2.12.0 < Dockerfile
+      - name: Checkov (Dockerfile + workflows GitHub)
+        run: |
+          docker run --rm -v "$PWD:/src" bridgecrew/checkov:3 \
+            -d /src --framework dockerfile github_actions --compact --quiet
+
+  # ---------- Image : build, scan, SBOM, publication, signature ----------
+  image:
+    name: Image (build, scan, SBOM, signature)
+    needs: [lint-test, secrets, sast, sca, iac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write          # publier sur ghcr.io
+      id-token: write          # signature keyless (OIDC -> Sigstore)
+      security-events: write   # publier le SARIF
+    env:
+      IMAGE: ghcr.io/${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Construire l'image
+        run: docker build -t "$IMAGE:${{ github.sha }}" .
+
       - name: Verifier que le conteneur demarre
         run: |
           docker run -d --name test-app -p 5000:5000 \
-            -e DATABASE_URL=sqlite:////tmp/notes.db devsecops-pfa:${{ github.sha }}
+            -e DATABASE_URL=sqlite:////tmp/notes.db "$IMAGE:${{ github.sha }}"
           for i in $(seq 1 10); do
             curl -fs http://localhost:5000/health && exit 0
             sleep 2
           done
           docker logs test-app
           exit 1
+
+      - name: Exporter l'image pour les scanners
+        run: |
+          docker save "$IMAGE:${{ github.sha }}" -o image.tar
+          chmod 644 image.tar
+
+      - name: Trivy image (rapport SARIF)
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:0.58.1 \
+            image --input /src/image.tar --format sarif --output /src/trivy-image.sarif
+
+      - name: Publier dans l'onglet Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image
+
+      - name: Quality gate Trivy image (bloquant HIGH/CRITICAL)
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:0.58.1 \
+            image --input /src/image.tar --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+
+      - name: Generer le SBOM (Syft, CycloneDX)
+        run: |
+          docker run --rm -v "$PWD:/src" anchore/syft:v1.18.0 \
+            docker-archive:/src/image.tar -o cyclonedx-json > sbom.cdx.json
+          echo "Composants dans le SBOM :"
+          grep -c '"bom-ref"' sbom.cdx.json
+
+      - name: Sauvegarder le SBOM
+        uses: actions/upload-artifact@v5
+        with:
+          name: sbom-cyclonedx
+          path: sbom.cdx.json
+
+      - name: Connexion a GHCR
+        if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publier l'image
+        if: github.event_name == 'push'
+        id: push
+        run: |
+          docker push "$IMAGE:${{ github.sha }}"
+          DIGEST=$(docker inspect --format='{{index .RepoDigests 0}}' "$IMAGE:${{ github.sha }}")
+          echo "Image publiee : $DIGEST"
+          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
+
+      - name: Installer Cosign
+        if: github.event_name == 'push'
+        uses: sigstore/cosign-installer@v3
+
+      - name: Signer l'image (Cosign keyless)
+        if: github.event_name == 'push'
+        run: cosign sign --yes "${{ steps.push.outputs.digest }}"
+
+      - name: Attacher le SBOM a l'image (attestation signee)
+        if: github.event_name == 'push'
+        run: |
+          cosign attest --yes --type cyclonedx \
+            --predicate sbom.cdx.json "${{ steps.push.outputs.digest }}"
+
+      - name: Verifier la signature
+        if: github.event_name == 'push'
+        run: |
+          cosign verify \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "${{ steps.push.outputs.digest }}" > /dev/null
+          echo "Signature valide : l'image vient bien de ce pipeline."
