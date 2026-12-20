@@ -2,7 +2,6 @@ import os
 
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
 from flask_sqlalchemy import SQLAlchemy
-from sqlalchemy import text
 
 db = SQLAlchemy()
 
@@ -90,9 +89,8 @@ def create_app(database_url=None):
     @app.get("/api/search")
     def search():
         q = request.args.get("q", "")
-        # FAILLE VOLONTAIRE (demo SAST) : injection SQL
-        sql = f"SELECT id, title, content FROM note WHERE title LIKE '%{q}%'"
-        rows = db.session.execute(text(sql)).mappings().all()
-        return jsonify([dict(r) for r in rows])
+        # CORRIGE : requete parametree via l'ORM (plus d'injection SQL possible)
+        notes = Note.query.filter(Note.title.contains(q, autoescape=True)).all()
+        return jsonify([n.to_dict() for n in notes])
 
     return app

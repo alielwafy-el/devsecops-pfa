@@ -38,3 +38,19 @@ def test_index_page(client):
     r = client.get("/")
     assert r.status_code == 200
     assert "Mes notes" in r.get_data(as_text=True)
+
+
+def test_search_normal(client):
+    client.post("/api/notes", json={"title": "Public", "content": "a"})
+    client.post("/api/notes", json={"title": "Secret RH", "content": "b"})
+    r = client.get("/api/search", query_string={"q": "Public"})
+    assert r.status_code == 200
+    assert [n["title"] for n in r.get_json()] == ["Public"]
+
+
+def test_search_sql_injection_blocked(client):
+    client.post("/api/notes", json={"title": "Public", "content": "a"})
+    client.post("/api/notes", json={"title": "Secret RH", "content": "b"})
+    r = client.get("/api/search", query_string={"q": "' OR '1'='1"})
+    assert r.status_code == 200
+    assert r.get_json() == []
