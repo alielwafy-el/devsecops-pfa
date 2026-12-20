@@ -15,8 +15,8 @@ jobs:
     name: Lint et tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Installer les dependances
@@ -31,7 +31,7 @@ jobs:
     name: Secrets (Gitleaks)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
       - name: Gitleaks
@@ -48,8 +48,8 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
       - name: Installer Semgrep
@@ -60,13 +60,13 @@ jobs:
         run: semgrep scan --config p/python --config p/flask --metrics=off --sarif --output semgrep.sarif app
       - name: Publier dans l'onglet Security
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: semgrep.sarif
           category: semgrep
       - name: Sauvegarder le rapport
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: semgrep-report
           path: semgrep.sarif
@@ -79,7 +79,7 @@ jobs:
       contents: read
       security-events: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Trivy (resultats dans les logs)
         run: |
           docker run --rm -v "$PWD:/src" aquasec/trivy:0.58.1 \
@@ -90,13 +90,13 @@ jobs:
             fs --scanners vuln --format sarif --output /src/trivy-fs.sarif /src
       - name: Publier dans l'onglet Security
         if: always()
-        uses: github/codeql-action/upload-sarif@v3
+        uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: trivy-fs.sarif
           category: trivy-fs
       - name: Sauvegarder le rapport
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: trivy-fs-report
           path: trivy-fs.sarif
@@ -107,7 +107,7 @@ jobs:
     needs: [lint-test, secrets, sast, sca]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Construire l'image Docker
         run: docker build -t devsecops-pfa:${{ github.sha }} .
       - name: Verifier que le conteneur demarre
