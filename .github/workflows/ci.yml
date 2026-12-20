@@ -10,35 +10,106 @@ permissions:
   contents: read
 
 jobs:
+  # ---------- Qualite ----------
   lint-test:
     name: Lint et tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-
       - name: Installer les dependances
         run: pip install -r app/requirements.txt -r requirements-dev.txt
-
       - name: Lint (flake8)
         run: flake8 app tests
-
       - name: Tests unitaires (pytest)
         run: pytest -v
 
-  build:
-    name: Build de l'image
-    needs: lint-test
+  # ---------- Securite : secrets ----------
+  secrets:
+    name: Secrets (Gitleaks)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+  # ---------- Securite : SAST ----------
+  sast:
+    name: SAST (Semgrep)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Installer Semgrep
+        run: pip install semgrep
+      - name: Semgrep (resultats dans les logs)
+        run: semgrep scan --config p/python --config p/flask --metrics=off app
+      - name: Semgrep (rapport SARIF)
+        run: semgrep scan --config p/python --config p/flask --metrics=off --sarif --output semgrep.sarif app
+      - name: Publier dans l'onglet Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: semgrep.sarif
+          category: semgrep
+      - name: Sauvegarder le rapport
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: semgrep-report
+          path: semgrep.sarif
+
+  # ---------- Securite : SCA ----------
+  sca:
+    name: SCA (Trivy)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Trivy (resultats dans les logs)
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:0.58.1 \
+            fs --scanners vuln --severity MEDIUM,HIGH,CRITICAL /src
+      - name: Trivy (rapport SARIF)
+        run: |
+          docker run --rm -v "$PWD:/src" aquasec/trivy:0.58.1 \
+            fs --scanners vuln --format sarif --output /src/trivy-fs.sarif /src
+      - name: Publier dans l'onglet Security
+        if: always()
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-fs.sarif
+          category: trivy-fs
+      - name: Sauvegarder le rapport
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: trivy-fs-report
+          path: trivy-fs.sarif
+
+  # ---------- Build ----------
+  build:
+    name: Build de l'image
+    needs: [lint-test, secrets, sast, sca]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
       - name: Construire l'image Docker
         run: docker build -t devsecops-pfa:${{ github.sha }} .
-
       - name: Verifier que le conteneur demarre
         run: |
           docker run -d --name test-app -p 5000:5000 \

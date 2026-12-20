@@ -2,6 +2,7 @@ import os
 
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
 from flask_sqlalchemy import SQLAlchemy
+from sqlalchemy import text
 
 db = SQLAlchemy()
 
@@ -85,5 +86,13 @@ def create_app(database_url=None):
         if note is None:
             return jsonify(error="note introuvable"), 404
         return jsonify(note.to_dict())
+
+    @app.get("/api/search")
+    def search():
+        q = request.args.get("q", "")
+        # FAILLE VOLONTAIRE (demo SAST) : injection SQL
+        sql = f"SELECT id, title, content FROM note WHERE title LIKE '%{q}%'"
+        rows = db.session.execute(text(sql)).mappings().all()
+        return jsonify([dict(r) for r in rows])
 
     return app
