@@ -120,11 +120,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write          # publier sur ghcr.io
-      id-token: write          # signature keyless (OIDC -> Sigstore)
-      security-events: write   # publier le SARIF
+      packages: write
+      id-token: write
+      security-events: write
     env:
       IMAGE: ghcr.io/${{ github.repository }}
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}   # transmis au job deploy-staging
     steps:
       - uses: actions/checkout@v5
 
@@ -194,9 +196,11 @@ jobs:
           echo "Image publiee : $DIGEST"
           echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
 
-      - name: Installer Cosign
+      - name: Installer Cosign (version fixee)
         if: github.event_name == 'push'
         uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: "v3.0.2"
 
       - name: Signer l'image (Cosign keyless)
         if: github.event_name == 'push'
@@ -216,3 +220,62 @@ jobs:
             --certificate-oidc-issuer https://token.actions.githubusercontent.com \
             "${{ steps.push.outputs.digest }}" > /dev/null
           echo "Signature valide : l'image vient bien de ce pipeline."
+
+  # ---------- Deploiement continu en staging (image signee uniquement) ----------
+  deploy-staging:
+    name: Deploiement staging (image signee uniquement)
+    needs: image
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      APP_IMAGE: ${{ needs.image.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Installer Cosign (version fixee)
+        uses: sigstore/cosign-installer@v3
+        with:
+          cosign-release: "v3.0.2"
+
+      - name: Verifier la signature AVANT de deployer
+        run: |
+          echo "Image a deployer : $APP_IMAGE"
+          cosign verify \
+            --certificate-identity-regexp "^https://github.com/${{ github.repository }}/" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+            "$APP_IMAGE" > /dev/null
+          echo "Signature valide : deploiement autorise."
+
+      - name: Generer un mot de passe temporaire pour la base
+        run: |
+          PW=$(openssl rand -hex 16)
+          echo "::add-mask::$PW"
+          echo "POSTGRES_PASSWORD=$PW" > .env
+
+      - name: Deployer en staging (Docker Compose)
+        run: docker compose -p staging -f docker-compose.staging.yml up -d
+
+      - name: Attendre que l'application soit prete
+        run: |
+          for i in $(seq 1 20); do
+            curl -fs http://localhost:5000/health && echo " -> application prete" && exit 0
+            sleep 3
+          done
+          docker compose -p staging -f docker-compose.staging.yml logs
+          exit 1
+
+      - name: Tests de fumee sur le staging
+        run: |
+          curl -fs -X POST http://localhost:5000/api/notes \
+            -H "Content-Type: application/json" \
+            -d '{"title":"Staging","content":"Deploiement OK"}'
+          echo
+          curl -fs "http://localhost:5000/api/search?q=Staging"
+          echo
+          docker compose -p staging -f docker-compose.staging.yml ps
+
+      - name: Arreter le staging
+        if: always()
+        run: docker compose -p staging -f docker-compose.staging.yml down -v
