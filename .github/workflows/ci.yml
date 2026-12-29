@@ -276,6 +276,26 @@ jobs:
           echo
           docker compose -p staging -f docker-compose.staging.yml ps
 
+      - name: DAST - OWASP ZAP baseline (mode audit)
+        continue-on-error: true
+        run: |
+          mkdir -p zap-report && chmod 777 zap-report
+          docker run --rm --network host -v "$PWD/zap-report:/zap/wrk:rw" \
+            ghcr.io/zaproxy/zaproxy:stable \
+            zap-baseline.py -t http://localhost:5000 -m 1 -I \
+            -r zap-report.html -J zap-report.json -w zap-report.md
+
+      - name: Sauvegarder le rapport ZAP
+        if: always()
+        uses: actions/upload-artifact@v5
+        with:
+          name: zap-report
+          path: zap-report/
+
+      - name: Afficher le resume ZAP sur la page du pipeline
+        if: always()
+        run: cat zap-report/zap-report.md >> "$GITHUB_STEP_SUMMARY" || true
+
       - name: Arreter le staging
         if: always()
         run: docker compose -p staging -f docker-compose.staging.yml down -v
