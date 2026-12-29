@@ -200,7 +200,7 @@ jobs:
         if: github.event_name == 'push'
         uses: sigstore/cosign-installer@v3
         with:
-          cosign-release: "v3.0.2"
+          cosign-release: "v2.5.2"
 
       - name: Signer l'image (Cosign keyless)
         if: github.event_name == 'push'
@@ -237,7 +237,7 @@ jobs:
       - name: Installer Cosign (version fixee)
         uses: sigstore/cosign-installer@v3
         with:
-          cosign-release: "v3.0.2"
+          cosign-release: "v2.5.2"
 
       - name: Verifier la signature AVANT de deployer
         run: |
