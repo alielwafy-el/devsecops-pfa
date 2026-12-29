@@ -12,12 +12,17 @@ flask==3.1.3
     # via
     #   -r requirements.in
     #   flask-sqlalchemy
+    #   flask-wtf
 flask-sqlalchemy==3.1.1
+    # via -r requirements.in
+flask-wtf==1.2.2
     # via -r requirements.in
 gunicorn==23.0.0
     # via -r requirements.in
 itsdangerous==2.2.0
-    # via flask
+    # via
+    #   flask
+    #   flask-wtf
 jinja2==3.1.6
     # via flask
 markupsafe==3.0.4
@@ -25,6 +30,7 @@ markupsafe==3.0.4
     #   flask
     #   jinja2
     #   werkzeug
+    #   wtforms
 packaging==26.4
     # via gunicorn
 psycopg2-binary==2.9.10
@@ -35,3 +41,5 @@ typing-extensions==4.16.0
     # via sqlalchemy
 werkzeug==3.1.9
     # via flask
+wtforms==3.3.2
+    # via flask-wtf

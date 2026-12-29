@@ -1,9 +1,28 @@
 import os
+import secrets
 
 from flask import Flask, jsonify, redirect, render_template_string, request, url_for
 from flask_sqlalchemy import SQLAlchemy
+from flask_wtf.csrf import CSRFProtect
 
 db = SQLAlchemy()
+csrf = CSRFProtect()
+
+# En-tetes de securite ajoutes a CHAQUE reponse (corrections suite au rapport ZAP)
+SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": (
+        "default-src 'self'; frame-ancestors 'none'; "
+        "form-action 'self'; base-uri 'self'"
+    ),
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Opener-Policy": "same-origin",
+    "Cross-Origin-Embedder-Policy": "require-corp",
+    "Cross-Origin-Resource-Policy": "same-origin",
+    "Cache-Control": "no-store",
+}
 
 
 class Note(db.Model):
@@ -22,6 +41,7 @@ PAGE = """
 <body>
   <h1>Mes notes</h1>
   <form method="post" action="/notes">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input name="title" placeholder="Titre" required>
     <input name="content" placeholder="Contenu" required>
     <button type="submit">Ajouter</button>
@@ -43,9 +63,21 @@ def create_app(database_url=None):
     app.config["SQLALCHEMY_DATABASE_URI"] = (
         database_url or os.environ.get("DATABASE_URL", "sqlite:///notes.db")
     )
+    # Cle secrete : fournie par l'environnement, sinon generee au hasard au demarrage
+    app.config["SECRET_KEY"] = os.environ.get("SECRET_KEY") or secrets.token_hex(32)
+    app.config["SESSION_COOKIE_HTTPONLY"] = True
+    app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
+
     db.init_app(app)
+    csrf.init_app(app)
     with app.app_context():
         db.create_all()
+
+    @app.after_request
+    def add_security_headers(response):
+        for name, value in SECURITY_HEADERS.items():
+            response.headers.setdefault(name, value)
+        return response
 
     @app.get("/health")
     def health():
@@ -68,7 +100,9 @@ def create_app(database_url=None):
     def list_notes():
         return jsonify([n.to_dict() for n in Note.query.all()])
 
+    # API JSON sans cookie ni session : le CSRF ne s'applique pas (exception documentee)
     @app.post("/api/notes")
+    @csrf.exempt
     def create_note():
         data = request.get_json(silent=True) or {}
         title, content = data.get("title"), data.get("content")
@@ -89,7 +123,7 @@ def create_app(database_url=None):
     @app.get("/api/search")
     def search():
         q = request.args.get("q", "")
-        # CORRIGE : requete parametree via l'ORM (plus d'injection SQL possible)
+        # Requete parametree via l'ORM (pas d'injection SQL possible)
         notes = Note.query.filter(Note.title.contains(q, autoescape=True)).all()
         return jsonify([n.to_dict() for n in notes])
 

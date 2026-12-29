@@ -54,3 +54,20 @@ def test_search_sql_injection_blocked(client):
     r = client.get("/api/search", query_string={"q": "' OR '1'='1"})
     assert r.status_code == 200
     assert r.get_json() == []
+
+
+def test_security_headers(client):
+    r = client.get("/")
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+    assert "frame-ancestors 'none'" in r.headers["Content-Security-Policy"]
+
+
+def test_form_contains_csrf_token(client):
+    r = client.get("/")
+    assert 'name="csrf_token"' in r.get_data(as_text=True)
+
+
+def test_form_without_csrf_token_rejected(client):
+    r = client.post("/notes", data={"title": "Pirate", "content": "CSRF"})
+    assert r.status_code == 400
